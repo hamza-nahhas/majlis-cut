@@ -266,7 +266,7 @@ def _preview_frames(shots: list[tuple[Path, float]], highlights: list[dict], aud
                 proc.stdin.write(base.data)
                 continue
             if not h.get("bound"):
-                h["hl"].bind(base, ink(Path(h["ink"])) if h.get("ink") else None)
+                h["hl"].bind(ink(Path(h["ink"])) if h.get("ink") else None)
                 h["bound"] = True
             frame = h["hl"].apply(base, t - h["t0"])
             proc.stdin.write((base if frame is None else frame).data)
