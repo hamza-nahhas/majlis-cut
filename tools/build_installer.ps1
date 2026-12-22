@@ -48,7 +48,9 @@ if ($LASTEXITCODE) { throw "the bundled Python cannot load the libraries" }
 # 3. ffmpeg and ffprobe: the newest release branch of BtbN's GPL builds (GPL for libx264).
 $headers = @{}
 if ($env:GH_TOKEN) { $headers.Authorization = "Bearer $env:GH_TOKEN" }   # CI runners share the anonymous limit
-$rel = Invoke-RestMethod "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest" -Headers $headers
+# The release tagged "latest", not GitHub's newest one: for about an hour a day that is
+# the dated daily build, whose files have other names.
+$rel = Invoke-RestMethod "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/latest" -Headers $headers
 $asset = $rel.assets | Where-Object { $_.name -match '^ffmpeg-n(\d+)\.(\d+)-latest-win64-gpl-\1\.\2\.zip$' } |
     Sort-Object { [version]($_.name -replace '^ffmpeg-n([\d.]+)-.*$', '$1') } -Descending | Select-Object -First 1
 if (-not $asset) { throw "no ffmpeg build found" }
