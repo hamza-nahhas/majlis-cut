@@ -17,6 +17,7 @@ the page track, then the highlight, then the ink alone on top, so letters stay s
 from __future__ import annotations
 
 import subprocess
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
@@ -227,17 +228,40 @@ class Event:
     rest: float                 # when, without a next word, the box starts to fade (a pause)
     box: tuple[float, float, float, float] | None   # frame pixels at full size, None = line only
     band: tuple[float, float, float, float]          # the line's band, frame pixels at full size
+    stop: float | None = None   # when the reader falls silent after this word, if known by ear
 
 
 def view_events(view: dict, words: list[dict], pos: np.ndarray, book, boxes: PageBoxes,
-                frame) -> list[Event]:
+                frame, voices=None) -> list[Event]:
     """The words read during one page view, in order, with where to draw them.
 
     The reader repeating a word or two does not send the box back; going back
     several words (re-reading a sentence) does. A few words the transcript skipped
-    between two heard ones get a share of the time between them."""
+    between two heard ones get a share of the time between them.
+
+    voices: the reader's voice (`speakers.Voices`), if it was told apart. The box then
+    waits where the reader stops, for breath or for a remark, until the voice is back:
+    the transcript often starts the next word inside the silence before it."""
+    stops = voices.stops() if voices is not None else []
+    stop_ends = [b for _, b in stops]
+
+    def begins(t0: float, t1: float) -> float:
+        n = bisect_right(stop_ends, t0)
+        if n < len(stops):
+            a, b = stops[n]
+            if (a <= t0 and b <= t1 + 0.6) or (a <= t0 + 0.25 and b < t1):
+                return b
+        return t0
+
+    def spread(t_prev: float, t0: float, steps: int) -> list[float]:
+        """When each of the skipped words is said: evenly over the time the reader speaks."""
+        spoken = voices.reading_time(t_prev, t0) if stops else np.zeros(0)
+        if not len(spoken) or spoken[-1] < 0.1:
+            return [t_prev + (t0 - t_prev) * k / steps for k in range(1, steps)]
+        return [t_prev + 0.01 * float(np.searchsorted(spoken, spoken[-1] * k / steps)) for k in range(1, steps)]
+
     page = view["page"]
-    heard = [(w["t0"], w["t1"], int(pos[n])) for n, w in enumerate(words)
+    heard = [(begins(w["t0"], w["t1"]), w["t1"], int(pos[n])) for n, w in enumerate(words)
              if view["t0"] - 0.5 <= w["t0"] < view["t1"] and pos[n] >= 0
              and book.word_page[pos[n]] == page]
     seq: list[tuple[float, float, int]] = []
@@ -249,14 +273,12 @@ def view_events(view: dict, words: list[dict], pos: np.ndarray, book, boxes: Pag
                 continue
             if last < j <= last + 5:       # fill in words the transcript ran over
                 steps = j - last
-                t_prev = seq[-1][0]
-                for k in range(1, steps):
-                    tk = t_prev + (t0 - t_prev) * k / steps
+                for k, tk in enumerate(spread(seq[-1][0], t0, steps), 1):
                     if tk - seq[-1][0] >= 0.12:
                         seq.append((tk, tk + 0.2, last + k))
         seq.append((t0, t1, j))
     events = []
-    for t0, t1, j in seq:
+    for n, (t0, t1, j) in enumerate(seq):
         line = boxes.band.get(j)
         if line is None:
             continue
@@ -272,7 +294,11 @@ def view_events(view: dict, words: list[dict], pos: np.ndarray, book, boxes: Pag
             wx0, _ = frame.to_frame(x0, top)
             wx1, _ = frame.to_frame(x1, top)
             box = (wx0, by0, wx1, by1)
-        events.append(Event(t0 - view["t0"] - LEAD, t1 - view["t0"] + HOLD, box, (bx0, by0, bx1, by1)))
+        # The first stop between this word and the next.
+        after = seq[n + 1][0] if n + 1 < len(seq) else t0
+        m = bisect_right(stop_ends, t0)
+        stop = stops[m][0] - view["t0"] if m < len(stops) and t0 < stops[m][0] < after else None
+        events.append(Event(t0 - view["t0"] - LEAD, t1 - view["t0"] + HOLD, box, (bx0, by0, bx1, by1), stop))
     return events
 
 
@@ -390,8 +416,11 @@ class Highlight:
                 if i == 0:                       # comes in already moving
                     add(front, t0 - 0.06, min(right_end, wr - 0.45 * (wr - wl)))
                     add(back, t0 - 0.06, wr)
-                if room > need + self.PAUSE:     # a pause: flow onto the word and rest there
+                # A pause: flow onto the word and rest there. By ear, however short; else by the time left.
+                if e.stop is not None or room > need + self.PAUSE:
                     hit = t0 + 0.62 * need
+                    if e.stop is not None:       # already there when the voice stops
+                        hit = min(hit, max(t0 + 0.08, e.stop - self.TRAIL))
                     add(front, hit, wl)
                     add(back, hit + self.TRAIL, wr)
                     until = max(hit + self.TRAIL + 0.08, nxt - 0.14)
@@ -626,7 +655,7 @@ def workers() -> int:
 def make_clips(views: list[dict], words: list[dict], pos: np.ndarray, book, ocr: dict[int, list],
                color: tuple[int, int, int], fps: float, out_dir: Path,
                size: tuple[int, int] = (1920, 1080), scale: float = 1.0, place: str = "center",
-               progress=None) -> dict:
+               progress=None, voices=None) -> dict:
     """Draw the highlight clip of every page view; set view["highlight"] to its file.
 
     ocr: words read off each page (with boxes); a page missing from it gets the line only.
@@ -646,7 +675,7 @@ def make_clips(views: list[dict], words: list[dict], pos: np.ndarray, book, ocr:
     jobs = []
     for v in views:
         frame = view_frame(book, v["page"], v["stop"], size, scale, place)
-        events = view_events(v, words, pos, book, boxes[v["page"]], frame)
+        events = view_events(v, words, pos, book, boxes[v["page"]], frame, voices)
         v["highlight"] = None
         if not events:
             continue
@@ -655,7 +684,8 @@ def make_clips(views: list[dict], words: list[dict], pos: np.ndarray, book, ocr:
         # "ribbon" and None: what 0.5.0 wrote here, so the clips it drew are still reused
         sig = json.dumps([HIGHLIGHT_VERSION, "ribbon", CLIP_SCALE, color, fps_text(fps), frames, None,
                           [[round(e.t, 3), round(e.rest, 3), e.box and [round(x, 1) for x in e.box],
-                            [round(x, 1) for x in e.band]] for e in events]])
+                            [round(x, 1) for x in e.band]] + ([round(e.stop, 3)] if e.stop is not None else [])
+                           for e in events]])
         out = out_dir / f"hl_{book.printed[v['page']]:04d}_{hashlib.sha1(sig.encode()).hexdigest()[:10]}.mov"
         v["highlight"] = str(out)
         v["highlight_s"] = float(frames / Fraction(fps_text(fps)))

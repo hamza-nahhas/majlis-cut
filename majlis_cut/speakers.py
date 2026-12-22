@@ -226,6 +226,7 @@ class Voices:
         self.chances = chances
         self.accuracy = float("nan")
         self.reader: np.ndarray | None = None      # per frame: 1 reader, 0 someone else, -1 nobody
+        self._stops: list[tuple[float, float]] | None = None
 
     def _during(self, ranges: list[tuple[float, float]]) -> np.ndarray:
         inside = np.zeros(len(self.chances), bool)
@@ -262,7 +263,7 @@ class Voices:
         self.accuracy = float(((who[r] == 1).mean() + (who[o] == 0).mean()) / 2)
         if self.accuracy < 0.75:                   # one person reads and comments, or the voices blur
             return False
-        self.reader = who
+        self.reader, self._stops = who, None
         return True
 
     def reader_score(self, t0: float, t1: float) -> float | None:
@@ -272,6 +273,31 @@ class Voices:
         who = self.reader[max(0, int(t0 / FRAME)):max(0, int(t1 / FRAME))]
         who = who[who >= 0]
         return float(2 * who.mean() - 1) if len(who) >= 20 else None
+
+    def said_by_reader(self, t0: float, t1: float) -> bool:
+        """Whether a word heard there is the reader's. Unclear counts as yes.
+
+        The transcript gives hurried words almost no length: at least 0.2 s is listened to."""
+        short = max(0.0, 0.2 - (t1 - t0)) / 2
+        t0, t1 = t0 - short, t1 + short
+        who = self.reader[max(0, int(t0 / FRAME)):max(0, int(t1 / FRAME)) + 1]
+        who = who[who >= 0]
+        return len(who) < 5 or who.mean() >= 0.5
+
+    def stops(self) -> list[tuple[float, float]]:
+        """Where the reader stops: half a second of silence, or less when someone else
+        speaks in it. (start, end) in order."""
+        if self.reader is None:
+            return []
+        if self._stops is None:
+            edges = np.flatnonzero(np.diff(np.r_[0, self.reader != 1, 0]))
+            self._stops = [(float(a * FRAME), float(b * FRAME)) for a, b in zip(edges[::2], edges[1::2])
+                           if b - a >= 50 or (b - a >= 20 and (self.reader[a:b] == 0).sum() >= 15)]
+        return self._stops
+
+    def reading_time(self, t0: float, t1: float) -> np.ndarray:
+        """Seconds the reader has spoken since t0, for each frame up to t1."""
+        return np.cumsum(self.reader[max(0, int(t0 / FRAME)):max(0, int(t1 / FRAME))] == 1) * FRAME
 
     def turns(self, shortest: float = 0.2) -> list[Turn]:
         """Who speaks in order; a pause inside one person's speech does not end the turn."""
