@@ -93,29 +93,48 @@ def place_all(master_audio: Path, clips: list[Path]) -> list[Placement]:
     return sorted((place_clip(master, c) for c in clips), key=lambda p: p.offset)
 
 
-def camera_track(main: list[Placement], backup: list[Placement], duration: float,
-                 trim: float = 0.5) -> list[dict]:
-    """Clips for the camera track: the main camera, and the backup wherever it is missing."""
-    track: list[dict] = []
-    covered: list[tuple[float, float]] = []
-    for p in (q for q in main if q.ok):
-        t0, t1 = max(0.0, p.offset + trim), min(duration, p.offset + p.duration - trim)
-        if covered and t0 < covered[-1][1]:
-            t0 = covered[-1][1]
-        if t1 - t0 > 0.2:
-            track.append({"path": p.path, "t0": t0, "t1": t1, "in": t0 - p.offset,
-                          "duration": p.duration, "camera": "main"})
-            covered.append((t0, t1))
-    edges = [0.0] + [x for c in covered for x in c] + [duration]
-    for g0, g1 in zip(edges[::2], edges[1::2]):
-        cursor = g0
-        for p in (q for q in backup if q.ok):
-            t0, t1 = max(cursor, p.offset), min(g1, p.offset + p.duration)
-            if t1 - t0 > 0.2:
-                track.append({"path": p.path, "t0": t0, "t1": t1, "in": t0 - p.offset,
-                              "duration": p.duration, "camera": "backup"})
-                cursor = t1
-    return sorted(track, key=lambda c: c["t0"])
+def camera_tracks(main: list[Placement], second: list[Placement], duration: float, fps: float,
+                  trim: float = 0.5) -> list[dict]:
+    """Clips for the two camera tracks: the first camera on track 1, the second on track 2.
+
+    The second camera lies over the first and would hide it, so it is whole on its track but
+    switched on only where the first one is missing. Everything sits on whole timeline frames,
+    so the pieces of one clip follow each other without a slip.
+    """
+    def frame(seconds: float) -> int:
+        return int(round(seconds * fps))
+
+    def lay(placed: list[Placement]) -> list[tuple[Placement, int, int, int]]:
+        """(clip, first frame, end frame, frame its own start falls on), none overlapping."""
+        out: list[tuple[Placement, int, int, int]] = []
+        for p in (q for q in placed if q.ok):
+            zero = frame(p.offset)
+            a = max(0, zero + frame(trim), out[-1][2] if out else 0)
+            b = min(frame(duration), zero + frame(p.duration - trim))
+            if b - a > 0.2 * fps:
+                out.append((p, a, b, zero))
+        return out
+
+    def clip(p: Placement, a: int, b: int, zero: int, track: int, enabled: bool) -> dict:
+        return {"path": p.path, "t0": a / fps, "t1": b / fps, "in": (a - zero) / fps,
+                "duration": p.duration, "camera": "main" if track == 1 else "backup",
+                "track": track, "enabled": enabled}
+
+    first = lay(main)
+    clips = [clip(p, a, b, zero, 1, True) for p, a, b, zero in first]
+    # Where the first camera is on screen; a hole of a few frames is not worth a cut to the other.
+    covered: list[list[int]] = []
+    for _, a, b, _ in first:
+        if covered and a - covered[-1][1] <= 0.2 * fps:
+            covered[-1][1] = b
+        else:
+            covered.append([a, b])
+    for p, a, b, zero in lay(second):
+        edges = sorted({a, b} | {x for c in covered for x in c if a < x < b})
+        for x, y in zip(edges, edges[1:]):
+            hidden = any(c0 <= x and y <= c1 for c0, c1 in covered)
+            clips.append(clip(p, x, y, zero, 2, not hidden))
+    return sorted(clips, key=lambda c: (c["t0"], c["track"]))
 
 
 def save(placements: list[Placement], out: Path) -> None:

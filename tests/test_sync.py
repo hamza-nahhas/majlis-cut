@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from majlis_cut.sync import camera_track, place_all  # noqa: E402
+from majlis_cut.sync import camera_tracks, place_all  # noqa: E402
 
 master, work = Path(sys.argv[1]), Path(sys.argv[2]) / "fake_cams"
 work.mkdir(parents=True, exist_ok=True)
@@ -38,7 +38,7 @@ for p in placed:
           f"confidence {p.confidence:.2f}  drift {p.drift_ms:+.1f} ms  ok={p.ok}")
 main = [p for p in placed if "main" in p.path]
 backup = [p for p in placed if "backup" in p.path]
-for c in camera_track(main, backup, 1500.0):
-    print(f"   {c['t0']:8.2f} - {c['t1']:8.2f}  {c['camera']:6}  {Path(c['path']).name}  in {c['in']:.2f}")
+for c in camera_tracks(main, backup, 1500.0, 25.0):
+    print(f"   V{c['track']} {c['t0']:8.2f} - {c['t1']:8.2f}  {'on ' if c['enabled'] else 'off'}  {Path(c['path']).name}  in {c['in']:.2f}")
 assert all(p.ok for p in placed) and worst < 0.04, f"sync error {worst * 1000:.0f} ms"
 print("OK: all clips within one frame")

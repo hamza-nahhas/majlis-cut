@@ -35,7 +35,7 @@
 
 ## DaVinci Resolve
 
-**المسار V1 فارغ، أو «the clip was not found».** Resolve لا يفتح MKV ولا صوت Opus، ويتعثر في الأسماء العربية الطويلة. الأداة تحوّل الفيديو الجاهز إلى `resolve\lesson_video.mov` تلقائيًّا. إن ظهر الخطأ مع مقاطع الكاميرا فحوّلها إلى MP4 أو MOV بأسماء لاتينية قصيرة.
+**المسار V1 فارغ مع أنك أضفت كاميرا أو فيديو، أو «the clip was not found».** Resolve لا يفتح MKV ولا صوت Opus، ويتعثر في الأسماء العربية الطويلة. الأداة تحوّل الفيديو الجاهز إلى `resolve\lesson_video.mov` تلقائيًّا. إن ظهر الخطأ مع مقاطع الكاميرا فحوّلها إلى MP4 أو MOV بأسماء لاتينية قصيرة.
 
 **لا صوت، أو «File not found in search directories» في A1 و A2.** الأداة تستخرج الصوت إلى `resolve\lesson_audio.wav` لهذا السبب. تأكد أن الملف موجود وأن مجلد `resolve` لم يُنقل بعد إنشاء `timeline.xml`.
 
