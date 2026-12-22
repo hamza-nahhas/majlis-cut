@@ -203,14 +203,20 @@ def align(words: list[dict], book: Book, min_read_s: float = 3.0,
     runs = [r for r in merged if span(r) >= min_read_s]
 
     # Book position of every transcript word inside a run, interpolated between anchors.
+    # A remark thrown in by someone else has no place in the book: it must not move it on.
+    remark = remarks(words, runs, src, voice) if heard and hasattr(voice, "turns") else np.zeros(len(words), bool)
     pos = np.full(len(words), -1, dtype=int)
     for r in runs:
-        xs = [r.i0] + [a[0] for a in r.anchors] + [r.i1]
-        ys = [r.j0] + [a[1] for a in r.anchors] + [r.j1]
-        if xs[0] == xs[1]:
-            xs, ys = xs[1:], ys[1:]
         ii = np.arange(r.i0, r.i1 + 1)
-        jj = np.maximum.accumulate(np.interp(ii, xs, ys)).round().astype(int)
+        ii = ii[~remark[src[ii]]]
+        if not len(ii):
+            continue
+        known = {r.i0: r.j0, r.i1: r.j1, **dict(r.anchors)}
+        xs = [n for n, i in enumerate(ii) if int(i) in known]        # counted in the reader's words
+        if not xs:
+            continue
+        ys = [known[int(ii[n])] for n in xs]
+        jj = np.maximum.accumulate(np.interp(np.arange(len(ii)), xs, ys)).round().astype(int)
         pos[src[ii]] = np.clip(jj, 0, len(book.words) - 1)
     if lead_in:
         include_lead_in(runs, t)
@@ -218,6 +224,23 @@ def align(words: list[dict], book: Book, min_read_s: float = 3.0,
             "n_anchors": len(anchors), "n_path": len(path),
             "voice": voice if heard else None,
             "voice_accuracy": voice.accuracy if heard and voice.accuracy == voice.accuracy else None}
+
+
+def remarks(words: list[dict], runs: list[Run], src: np.ndarray, voice, own_reading_s: float = 12.0) -> np.ndarray:
+    """Which transcript words were said by someone other than the reader.
+
+    The commentator reading a long passage of the book himself is reading all the same."""
+    out = np.array([not voice.said_by_reader(w["t0"], w["t1"]) for w in words], bool)
+    starts = np.array([w["t0"] for w in words])
+    in_book = np.zeros(len(words), bool)
+    for r in runs:
+        in_book[[int(src[i]) for i, _ in r.anchors]] = True
+    for t0, t1, reader in voice.turns(shortest=1.0):
+        if not reader and t1 - t0 >= own_reading_s:
+            w0, w1 = np.searchsorted(starts, [t0, t1])
+            if w1 > w0 and in_book[w0:w1].mean() >= 0.5:
+                out[w0:w1] = False
+    return out
 
 
 def _boundary(end_prev: float, start_next: float) -> float:

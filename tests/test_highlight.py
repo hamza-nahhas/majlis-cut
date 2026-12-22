@@ -97,6 +97,43 @@ assert all(abs(a - b) < 0.01 for r in rest[1:] for a, b in zip(r[0], rest[0][0])
 assert Highlight.DIM * BOX_ALPHA - 1e-3 <= rest[2][1] < BOX_ALPHA, "and dims, but stays visible"
 assert ribbon(1.5)[1] == BOX_ALPHA, "while reading it is fully shown"
 
+# Someone else speaks for 0.8 s between two words: too short to be told from slow reading
+# by the time alone, but known by ear. The ribbon waits on its word instead of creeping on.
+def creep(stop):
+    pair = [word(1.0, 1450, line1), word(2.0, 1320, line1)]
+    pair[0].stop = stop
+    ribbon_at = [next(p[0][0] for p in Highlight(pair, 4.0, (0, 0, 0)).prims(t) if p[2] == 3.0) for t in (1.45, 1.7)]
+    return abs(ribbon_at[1] - ribbon_at[0])
+
+
+assert creep(None) > 10 and creep(1.3) < 3, (creep(None), creep(1.3))
+
+
+# When each word is shown: the transcript starts the word after a stop too early, and drops two.
+class Ear:
+    def stops(self):
+        return [(2.0, 3.5)]
+
+    def reading_time(self, a, b):
+        t = np.arange(round(a * 100), round(b * 100)) / 100
+        return np.cumsum((t < 2.0) | (t >= 3.5)) * 0.01
+
+
+from types import SimpleNamespace  # noqa: E402
+
+from majlis_cut.highlight import PageBoxes, view_events  # noqa: E402
+said = [{"t0": 1.0, "t1": 1.4}, {"t0": 1.4, "t1": 2.0}, {"t0": 2.3, "t1": 3.9}]
+places = PageBoxes([(0.0, 50.0, 0.0, 1000.0)], {j: (900.0 - 100 * j, 980.0 - 100 * j) for j in range(6)}, dict.fromkeys(range(6), 0))
+frame = SimpleNamespace(y=0, h=1000, to_frame=lambda x, y: (x, y))
+view = {"t0": 0.0, "t1": 6.0, "page": 0}
+where = (view, said, np.array([0, 1, 4]), SimpleNamespace(word_page=np.zeros(6, int)), places, frame)
+with_ear, without = view_events(*where, voices=Ear()), view_events(*where)
+assert len(with_ear) == len(without) == 5
+assert abs(with_ear[-1].t + 0.08 - 3.5) < 0.02, "the word waits for the reader's voice"
+assert all(e.t + 0.08 < 2.0 or e.t + 0.08 >= 3.49 for e in with_ear), "nothing starts while the reader is silent"
+assert [e.stop for e in with_ear] == [None, None, None, 2.0, None], [e.stop for e in with_ear]
+assert abs(without[-1].t + 0.08 - 2.3) < 0.02 and all(e.stop is None for e in without)
+
 # The next line lights up before the reading reaches it.
 assert line2[1] in bands(5.6 - 0.1), "the next line's band comes before its first word"
 assert ribbon(7.6)[0] is None and line3[1] in bands(7.6), "a word without a box: the line only"

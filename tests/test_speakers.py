@@ -115,6 +115,41 @@ for x, answer in ((talk, (False, False)), (np.concatenate([music, talk]), (False
 
 
 # The page follows the reader, not the quick remark.
+# --- a remark in the middle of a reading ---------------------------------------------
+
+# The reader for 40 s, a remark of 1.5 s, the reader again; 0.7 s of silence at 60 s.
+spoken = np.full(8000, 1)
+spoken[4000:4150], spoken[4150:4180], spoken[6000:6070] = 0, -1, -1
+spoken[7000:7030] = -1                                   # a breath is not a stop
+heard = Voices(np.zeros((8000, 8), np.float32))
+heard.reader = spoken
+assert np.allclose(heard.stops(), [(40.0, 41.8), (60.0, 60.7)]), heard.stops()
+assert heard.said_by_reader(39.0, 39.5) and not heard.said_by_reader(40.2, 40.6)
+assert not heard.said_by_reader(40.7, 40.7), "a word without length goes by what is around it"
+assert abs(heard.reading_time(39.0, 43.0)[-1] - 2.2) < 0.02, "the remark is no reading time"
+
+# The remark's words, said between two words of the book, get no place in it.
+book_words = [f"كلمه{a}{b}" for a in "ابتثجحخدذر" for b in "سشصضطظعغفق"]
+said = [{"w": w, "t0": 30.0 + 0.5 * n, "t1": 30.4 + 0.5 * n} for n, w in enumerate(book_words[:20])]
+said += [{"w": w, "t0": 40.1 + 0.4 * n, "t1": 40.4 + 0.4 * n} for n, w in enumerate(["يعني", "هكذا", "نعم"])]
+said += [{"w": w, "t0": 41.9 + 0.5 * n, "t1": 42.3 + 0.5 * n} for n, w in enumerate(book_words[20:40])]
+
+
+class Told(Voices):
+    def fit(self, reader, other):
+        return True
+
+
+from types import SimpleNamespace  # noqa: E402
+
+from majlis_cut.align import align  # noqa: E402
+told = Told(heard.chances)
+told.reader = spoken
+got = align(said, SimpleNamespace(words=book_words), voice=told)["pos"]
+assert list(got[20:23]) == [-1, -1, -1], f"the remark moved the reading on: {got[18:25]}"
+assert got[19] == 19 and got[23] == 20, got[18:25]
+
+
 def follow(spans, turns, matched=()):
     words = [{"t0": t + .1, "t1": t + .4, "w": "x"} for t in np.arange(0, 100, .5)]
     anchors = [(n, n) for n, w in enumerate(words) if any(a <= w["t0"] < b for a, b in matched)]

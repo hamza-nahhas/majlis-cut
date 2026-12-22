@@ -207,7 +207,7 @@ def explain(exc: Exception) -> str:
 
 
 def highlight_views(plan: dict, args, book, words: list[dict], pos, books: Path, views_dir: Path,
-                    res: Path, fps: float, color: tuple[int, int, int], progress) -> list[str]:
+                    res: Path, fps: float, color: tuple[int, int, int], progress, voices=None) -> list[str]:
     """Highlight clips (V4) and ink pictures (V5) for every page view.
 
     The words' places come from reading the shown pages with the Windows reader;
@@ -234,7 +234,7 @@ def highlight_views(plan: dict, args, book, words: list[dict], pos, books: Path,
                 shutil.rmtree(old) if old.is_dir() else old.unlink()
     found = make_clips(plan["views"], words, pos, book, ocr, color, fps, out_dir,
                        scale=args.overlay_size, place=args.overlay_pos,
-                       progress=lambda f: progress(0.3 + 0.65 * f))
+                       progress=lambda f: progress(0.3 + 0.65 * f), voices=voices)
     line_only = [p for p in found["line_only"] if ocr]
     if line_only:
         shown = "، ".join(str(p) for p in line_only[:12]) + ("…" if len(line_only) > 12 else "")
@@ -247,7 +247,7 @@ def highlight_views(plan: dict, args, book, words: list[dict], pos, books: Path,
 
 
 def preview_highlights(views: list[dict], words, pos, book, args, color, books: Path,
-                       height: int = 720) -> list[dict]:
+                       height: int = 720, voices=None) -> list[dict]:
     """The views' highlights drawn at the preview's size."""
     from .book import ocr_cache, view_frame
     from .highlight import Highlight, page_boxes, view_events
@@ -261,7 +261,7 @@ def preview_highlights(views: list[dict], words, pos, book, args, color, books: 
         if not v.get("highlight"):
             continue
         frame = view_frame(book, v["page"], v["stop"], scale=args.overlay_size, pos=args.overlay_pos)
-        events = view_events(v, words, pos, book, boxes[v["page"]], frame)
+        events = view_events(v, words, pos, book, boxes[v["page"]], frame, voices)
         out.append({"t0": v["t0"], "t1": v["t1"], "ink": v["ink"],
                     "hl": Highlight(events, v["t1"] - v["t0"], color, scale=height / 1080)})
     return out
@@ -469,7 +469,7 @@ def run() -> None:
     if highlight_color:
         stage(6)
         hl_notes = highlight_views(plan, args, book, words, result["pos"], books, views_dir, res, fps,
-                                   highlight_color, lambda f: stage(6, f))
+                                   highlight_color, lambda f: stage(6, f), voices)
     elif (res / "highlight").exists():
         shutil.rmtree(res / "highlight")             # turned off since the last run
 
@@ -546,7 +546,8 @@ def run() -> None:
         stage(8)
         highlights = None
         if highlight_color:
-            highlights = preview_highlights(plan["views"], words, result["pos"], book, args, highlight_color, books)
+            highlights = preview_highlights(plan["views"], words, result["pos"], book, args, highlight_color, books,
+                                            voices=voices)
         render_preview(shown, plan["duration"], args.audio,
                        camera_placeholder(work / "camera_placeholder.png"), rev / "preview.mp4",
                        highlights=highlights)
