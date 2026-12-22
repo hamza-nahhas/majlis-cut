@@ -514,9 +514,8 @@ class Highlight:
         return a, (min(z[0] for z in touched), min(z[1] for z in touched),
                    max(z[2] for z in touched), max(z[3] for z in touched))
 
-    def bind(self, page: np.ndarray | None = None, ink: np.ndarray | None = None) -> "Highlight":
-        """What the highlight is drawn with in apply(): the ink alone (H x W x 4, 0..1),
-        laid over the colour. (The page is not needed: the ribbon only adds colour.)"""
+    def bind(self, ink: np.ndarray | None = None) -> "Highlight":
+        """What apply() lays over the colour: the ink alone (H x W x 4, 0..1)."""
         self.ink = None if ink is None else np.asarray(ink, np.float32)
         return self
 
@@ -611,37 +610,9 @@ def write_clip(hl: Highlight, fps: float, out: Path, n: int | None = None) -> Pa
     return out
 
 
-STYLES = ("ribbon", "glass", "glass-tail")
-
-
-def highlight_for(style: str, events: list[Event], duration: float, color: tuple[int, int, int],
-                  size: tuple[int, int] = (1920, 1080), scale: float = 1.0) -> Highlight:
-    """The highlight of one view in the chosen style."""
-    if style == "ribbon":
-        return Highlight(events, duration, color, size, scale)
-    from .glass import Glass
-    return Glass(events, duration, color, style, size, scale)
-
-
-def clip_scale(style: str) -> float:
-    """The ribbon is soft and fits in half the frame; the glass bends letters, which need every pixel."""
-    return CLIP_SCALE if style == "ribbon" else 1.0
-
-
-def _picture(path: str, scale: float, mode: str) -> np.ndarray:
-    from PIL import Image
-
-    img = Image.open(path).convert(mode)
-    if scale != 1.0:
-        img = img.resize((round(img.width * scale), round(img.height * scale)), Image.BILINEAR)
-    return np.asarray(img, np.float32)
-
-
 def _draw_clip(job: dict) -> str:
     """Draw one view's clip (run in a worker process)."""
-    hl = highlight_for(job["style"], job["events"], job["duration"], job["color"], job["size"], job["scale"])
-    if job["style"] != "ribbon":
-        hl.bind(_picture(job["file"], job["scale"], "RGBA"), _picture(job["ink"], job["scale"], "RGBA") / 255)
+    hl = Highlight(job["events"], job["duration"], job["color"], job["size"], CLIP_SCALE)
     write_clip(hl, job["fps"], Path(job["out"]), job["frames"])
     return job["out"]
 
@@ -655,11 +626,10 @@ def workers() -> int:
 def make_clips(views: list[dict], words: list[dict], pos: np.ndarray, book, ocr: dict[int, list],
                color: tuple[int, int, int], fps: float, out_dir: Path,
                size: tuple[int, int] = (1920, 1080), scale: float = 1.0, place: str = "center",
-               style: str = "ribbon", progress=None) -> dict:
+               progress=None) -> dict:
     """Draw the highlight clip of every page view; set view["highlight"] to its file.
 
     ocr: words read off each page (with boxes); a page missing from it gets the line only.
-    The glass styles need view["file"] (the page as shown) and view["ink"] (the ink alone).
     A clip is named after everything that shapes it, so an unchanged view reuses its
     clip from the last run, and changing only the colour redraws without reading again.
     Several views are drawn at once, in separate processes.
@@ -672,7 +642,6 @@ def make_clips(views: list[dict], words: list[dict], pos: np.ndarray, book, ocr:
 
     out_dir.mkdir(parents=True, exist_ok=True)
     boxes = {p: page_boxes(book, p, ocr.get(p, [])) for p in sorted({v["page"] for v in views})}
-    cs = clip_scale(style)
     used: set[Path] = set()
     jobs = []
     for v in views:
@@ -683,8 +652,8 @@ def make_clips(views: list[dict], words: list[dict], pos: np.ndarray, book, ocr:
             continue
         duration = v["t1"] - v["t0"]
         frames = clip_frames(v["t0"], v["t1"], fps)
-        sig = json.dumps([HIGHLIGHT_VERSION, style, cs, color, fps_text(fps), frames,
-                          v.get("file") if style != "ribbon" else None,
+        # "ribbon" and None: what 0.5.0 wrote here, so the clips it drew are still reused
+        sig = json.dumps([HIGHLIGHT_VERSION, "ribbon", CLIP_SCALE, color, fps_text(fps), frames, None,
                           [[round(e.t, 3), round(e.rest, 3), e.box and [round(x, 1) for x in e.box],
                             [round(x, 1) for x in e.band]] for e in events]])
         out = out_dir / f"hl_{book.printed[v['page']]:04d}_{hashlib.sha1(sig.encode()).hexdigest()[:10]}.mov"
@@ -692,9 +661,8 @@ def make_clips(views: list[dict], words: list[dict], pos: np.ndarray, book, ocr:
         v["highlight_s"] = float(frames / Fraction(fps_text(fps)))
         used.add(out)
         if not out.exists():
-            jobs.append({"style": style, "events": events, "duration": duration, "color": color, "size": size,
-                         "scale": cs, "file": v.get("file"), "ink": v.get("ink"), "fps": fps,
-                         "out": str(out), "frames": frames})
+            jobs.append({"events": events, "duration": duration, "color": color, "size": size,
+                         "fps": fps, "out": str(out), "frames": frames})
     done = 0
     if len(jobs) > 1 and workers() > 1:
         with ProcessPoolExecutor(workers()) as pool:
@@ -717,7 +685,7 @@ def make_clips(views: list[dict], words: list[dict], pos: np.ndarray, book, ocr:
 
 
 def sample(book, page_idx: int, stop: int, frame, ocr_words, color: tuple[int, int, int],
-           page: np.ndarray, ink: np.ndarray, style: str = "ribbon") -> np.ndarray | None:
+           page: np.ndarray, ink: np.ndarray) -> np.ndarray | None:
     """The view with the highlight resting on one of its words, for judging the look.
 
     page: the view as shown (H x W x 3 or 4, 0..255); ink: the ink alone (H x W x 4, 0..1).
@@ -743,7 +711,7 @@ def sample(book, page_idx: int, stop: int, frame, ocr_words, color: tuple[int, i
     # a moment when the ribbon has come to rest on the word, before it dims
     settled = 0.62 * _said_in(e.box[2] - e.box[0]) + Highlight.TRAIL + 0.3 if e.box else 1.0
     h, w = page.shape[:2]
-    hl = highlight_for(style, [e], 3.0, color, (w, h)).bind(page, ink)
+    hl = Highlight([e], 3.0, color, (w, h)).bind(ink)
     shown = np.asarray(page, np.float32)
     if shown.shape[2] == 4:                          # see-through page: judge it on white
         a = shown[..., 3:] / 255

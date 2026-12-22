@@ -43,8 +43,9 @@ class Timeline:
              "size": size, "alpha": alpha})
 
     def add_audio(self, path: Path, t0: float, t1: float, src_in: float, src_duration: float,
-                  channels: int = 2) -> None:
-        self.audio.append({"path": Path(path), "t0": t0, "t1": t1, "in": src_in,
+                  channels: int = 2, track: int = 1, enabled: bool = True) -> None:
+        """track: sounds of the same number share a timeline track (one per channel)."""
+        self.audio.append({"track": track, "enabled": enabled, "path": Path(path), "t0": t0, "t1": t1, "in": src_in,
                            "src_duration": src_duration, "channels": channels})
 
     def write_fcp7_xml(self, out: Path) -> Path:
@@ -98,7 +99,7 @@ class Timeline:
             counter[0] += 1
             ci = ET.SubElement(track, "clipitem", id=f"clip-{counter[0]}")
             ET.SubElement(ci, "name").text = clip["path"].name
-            ET.SubElement(ci, "enabled").text = "TRUE"
+            ET.SubElement(ci, "enabled").text = "TRUE" if clip.get("enabled", True) else "FALSE"
             start, stop = self.frames(clip["t0"]), self.frames(clip["t1"])
             src_in = self.frames(clip["in"])
             dur = clip["src_duration"] if clip.get("src_duration") else clip["t1"] - clip["t0"]
@@ -134,11 +135,15 @@ class Timeline:
         afmt = ET.SubElement(ET.SubElement(audio, "format"), "samplecharacteristics")
         ET.SubElement(afmt, "depth").text = "16"
         ET.SubElement(afmt, "samplerate").text = "48000"
-        for channel in (1, 2):
-            track = ET.SubElement(audio, "track")
-            for clip in self.audio:
-                if channel <= clip["channels"]:
-                    clip_el(track, clip, "audio", channel)
+        for n in sorted({c["track"] for c in self.audio}):
+            clips = [c for c in self.audio if c["track"] == n]
+            for channel in range(1, max(c["channels"] for c in clips) + 1):
+                track = ET.SubElement(audio, "track")
+                for clip in clips:
+                    if channel <= clip["channels"]:
+                        clip_el(track, clip, "audio", channel)
+                if not any(c["enabled"] for c in clips):
+                    ET.SubElement(track, "enabled").text = "FALSE"
         ET.indent(root)
         out.write_text('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n'
                        + ET.tostring(root, encoding="unicode"), encoding="utf-8")
@@ -261,7 +266,7 @@ def _preview_frames(shots: list[tuple[Path, float]], highlights: list[dict], aud
                 proc.stdin.write(base.data)
                 continue
             if not h.get("bound"):
-                h["hl"].bind(base, ink(Path(h["ink"])) if h.get("ink") else None)
+                h["hl"].bind(ink(Path(h["ink"])) if h.get("ink") else None)
                 h["bound"] = True
             frame = h["hl"].apply(base, t - h["t0"])
             proc.stdin.write((base if frame is None else frame).data)

@@ -20,12 +20,13 @@ from .book import build_book, guess_page_offset, load_turath_pages, read_pdf_tex
 
 VIEW_VERSION = 2     # raise when the way page pictures are drawn changes (2: transparent without a background)
 from .export import Timeline, camera_placeholder, render_preview
-from .highlight import DEFAULT_COLOR, STYLES, clip_scale, make_clips, parse_color
+from .highlight import CLIP_SCALE, DEFAULT_COLOR, make_clips, parse_color
 from .sync import camera_track, place_all, probe_video, save
 from .voice import VoiceModel, load_audio
 
 VIDEO_EXT = {".mp4", ".mov", ".mts", ".m2ts", ".mxf", ".avi", ".mkv"}
-STAGES = ["تفريغ الصوت", "قراءة الكتاب", "مطابقة التسجيل مع الكتاب", "مزامنة الكاميرات",
+STAGES = ["تفريغ الصوت", "قراءة الكتاب", "تمييز صوت القارئ من صوت الشيخ",
+          "مطابقة التسجيل مع الكتاب", "مزامنة الكاميرات",
           "تجهيز صور الصفحات", "تحديد الكلمات المقروءة", "كتابة الخط الزمني", "تصيير المعاينة"]
 
 
@@ -94,6 +95,50 @@ def made_from(target: Path, source: Path) -> bool:
 def mark_made_from(target: Path, source: Path) -> None:
     target.with_name(target.name + ".source.json").write_text(
         json.dumps(stamp(source), ensure_ascii=False), encoding="utf-8")
+
+
+def hear_voices(audio: Path, work: Path, progress):
+    """(who speaks when, the sound itself, notes for the report); without the model, only the notes."""
+    from . import speakers
+
+    try:
+        samples, chances = speakers.hear(audio, work / "voices.npz", stamp(audio), progress)
+    except Exception as exc:  # noqa: BLE001 - the lesson can be cut without it
+        import subprocess
+        if isinstance(exc, subprocess.CalledProcessError):
+            raise                                    # the recording itself cannot be read
+        print(f"      voices not separated: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return None, None, ["لم يُفصل صوت القارئ عن صوت الشيخ: تعذّر تنزيل نموذج تمييز الأصوات أو تشغيله. "
+                            "تحقق من الإنترنت ثم أعد التشغيل. الصوت في الخط الزمني مسار واحد كما سُجّل."]
+    return speakers.Voices(chances), samples, []
+
+
+def add_voice_tracks(tl: Timeline, voices, samples, audio: Path, source: Path, res: Path, end: float) -> dict:
+    """The recording shared out between two tracks, reader then commentator, and whole on a
+    third one that is switched off. Returns what the report says about it."""
+    import subprocess
+    from . import speakers
+
+    channels = whole_channels = 2
+    whole = audio
+    talk_stereo, any_stereo = speakers.sides(source)
+    if not talk_stereo:
+        # One plain channel each: half the tracks, and a file Resolve opens without fuss.
+        # Music in stereo keeps both its sides on the third track.
+        channels, audio = 1, res / "lesson_audio_mono.wav"
+        if not any_stereo:
+            whole, whole_channels = audio, 1
+        if not made_from(audio, source):
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(source), "-vn", "-ac", "1",
+                            "-c:a", "pcm_s16le", "-ar", "48000", str(audio)], check=True)
+            mark_made_from(audio, source)
+    shares = speakers.cut_points(voices.turns(), samples, tl.fps, tl.frames(end))
+    for a, b, reader in shares:
+        tl.add_audio(audio, a / tl.fps, b / tl.fps, a / tl.fps, end, channels, track=1 if reader else 2)
+    tl.add_audio(whole, 0.0, end, 0.0, end, whole_channels, track=3, enabled=False)
+    return {"clips": len(shares), "channels": channels, "whole_channels": whole_channels,
+            "reader_s": round(sum(b - a for a, b, r in shares if r) / tl.fps, 2),
+            "sheikh_s": round(sum(b - a for a, b, r in shares if not r) / tl.fps, 2)}
 
 
 def checks(plan: dict, args, text: dict[int, str], repaired: int) -> list[dict]:
@@ -181,21 +226,21 @@ def highlight_views(plan: dict, args, book, words: list[dict], pos, books: Path,
     for v in plan["views"]:
         v["ink"] = str(render_view(book, v["page"], v["stop"], views_dir, scale=args.overlay_size,
                                    pos=args.overlay_pos, ink_only=True))
-    # Named after the colour and style too, so changing them keeps nothing stale.
-    out_dir = res / "highlight" / f"{views_dir.name}_{args.highlight_style}_{'%02x%02x%02x' % color}"
+    # Named after the colour too, so changing it keeps nothing stale.
+    out_dir = res / "highlight" / f"{views_dir.name}_ribbon_{'%02x%02x%02x' % color}"
     if (res / "highlight").exists():
         for old in (res / "highlight").iterdir():
             if old != out_dir:
                 shutil.rmtree(old) if old.is_dir() else old.unlink()
     found = make_clips(plan["views"], words, pos, book, ocr, color, fps, out_dir,
-                       scale=args.overlay_size, place=args.overlay_pos, style=args.highlight_style,
+                       scale=args.overlay_size, place=args.overlay_pos,
                        progress=lambda f: progress(0.3 + 0.65 * f))
     line_only = [p for p in found["line_only"] if ocr]
     if line_only:
         shown = "، ".join(str(p) for p in line_only[:12]) + ("…" if len(line_only) > 12 else "")
         notes.append(f"في الصفحات {shown} لم تُطابَق كلمات الكتاب بصورة الصفحة، فحُدِّد السطر وحده. "
                      "قد تكون طبعة الملف غير طبعة النص، أو الصفحة غير واضحة.")
-    plan["highlight"] = {"style": args.highlight_style, "color": "#%02x%02x%02x" % color,
+    plan["highlight"] = {"color": "#%02x%02x%02x" % color,
                          "mb": round(found["bytes"] / 1e6, 1),
                          "line_only": found["line_only"] if ocr else "all"}
     return notes
@@ -205,7 +250,7 @@ def preview_highlights(views: list[dict], words, pos, book, args, color, books: 
                        height: int = 720) -> list[dict]:
     """The views' highlights drawn at the preview's size."""
     from .book import ocr_cache, view_frame
-    from .highlight import highlight_for, page_boxes, view_events
+    from .highlight import Highlight, page_boxes, view_events
     from .ocr import available, ocr_pages
 
     pages = sorted({v["page"] for v in views if v.get("highlight")})
@@ -218,8 +263,7 @@ def preview_highlights(views: list[dict], words, pos, book, args, color, books: 
         frame = view_frame(book, v["page"], v["stop"], scale=args.overlay_size, pos=args.overlay_pos)
         events = view_events(v, words, pos, book, boxes[v["page"]], frame)
         out.append({"t0": v["t0"], "t1": v["t1"], "ink": v["ink"],
-                    "hl": highlight_for(args.highlight_style, events, v["t1"] - v["t0"], color,
-                                        scale=height / 1080)})
+                    "hl": Highlight(events, v["t1"] - v["t0"], color, scale=height / 1080)})
     return out
 
 
@@ -267,15 +311,15 @@ def run() -> None:
                     help="highlight the word being read and its line (a clip on V3, the ink on V4)")
     ap.add_argument("--highlight-color", default=DEFAULT_COLOR,
                     help="colour of the highlight, e.g. #4096ff")
-    ap.add_argument("--highlight-style", choices=STYLES, default="ribbon",
-                    help="ribbon (colour under the words), glass (a pane of liquid glass) "
-                         "or glass-tail (glass fading out behind the word)")
     ap.add_argument("--cam-main", type=Path, nargs="*", default=[],
                     help="main camera clips of this lesson (files or a folder)")
     ap.add_argument("--cam-backup", type=Path, nargs="*", default=[],
                     help="backup camera clips, used only where the main camera is missing")
     ap.add_argument("--fill-with-book", action="store_true",
                     help="where no camera clip and no page would be on screen, keep the last page shown")
+    ap.add_argument("--split-voices", action="store_true",
+                    help="put the reader's voice and the commentator's on tracks of their own "
+                         "(downloads a 120 MB model the first time)")
     ap.add_argument("--fps", type=float, default=25.0,
                     help="timeline frame rate when no camera clips are given")
     ap.add_argument("--cache", type=Path, help="where downloaded book texts are kept")
@@ -329,7 +373,19 @@ def run() -> None:
                           "استعمل «اكتشاف تلقائي» في قسم الكتاب.")
 
     stage(2)
-    result = align(words, book, voice=VoiceModel(load_audio(args.audio)))
+    voices = samples = None
+    voice_notes: list[str] = []
+    if args.split_voices:
+        voices, samples, voice_notes = hear_voices(args.audio, work, lambda f: stage(2, f))
+
+    stage(3)
+    result = align(words, book, voice=voices or VoiceModel(load_audio(args.audio)))
+    if voices and voices.reader is None:
+        # The two voices were not told apart that way; the smaller model may still help the cuts.
+        voices = None
+        voice_notes.append("لم يُفصل صوت القارئ عن صوت الشيخ: لم يتميّز في الدرس صوتان يوافقان القراءة والتعليق. "
+                           "الصوت في الخط الزمني مسار واحد كما سُجّل.")
+        result = align(words, book, voice=VoiceModel(load_audio(args.audio)))
     plan = build_plan(words, book, result, duration)
     edits_file = work / "edits.json"
     edits = json.loads(edits_file.read_text(encoding="utf-8")) if edits_file.exists() else []
@@ -345,7 +401,7 @@ def run() -> None:
     main_clips, backup_clips = video_files(args.cam_main), video_files(args.cam_backup)
     plan["cameras"] = []
     if main_clips or backup_clips:
-        stage(3)
+        stage(4)
         placed = place_all(args.audio, main_clips + backup_clips)
         save(placed, work / "sync.json")
         names = {str(c) for c in main_clips}
@@ -391,7 +447,7 @@ def run() -> None:
             mark_made_from(wav, args.audio)
         timeline_audio = wav
 
-    stage(4)
+    stage(5)
     # Page pictures live in a folder named after everything that shapes them, so a
     # changed PDF, page numbering, size or background can never reuse old pictures.
     look = json.dumps([stamp(args.pdf), args.page_offset, args.window, args.overlay_size,
@@ -407,17 +463,17 @@ def run() -> None:
                                     scale=args.overlay_size, pos=args.overlay_pos,
                                     background=args.background, paper=not args.no_paper))
         if n % 10 == 0:
-            stage(4, n / max(1, len(plan["views"])))
+            stage(5, n / max(1, len(plan["views"])))
 
     hl_notes: list[str] = []
     if highlight_color:
-        stage(5)
+        stage(6)
         hl_notes = highlight_views(plan, args, book, words, result["pos"], books, views_dir, res, fps,
-                                   highlight_color, lambda f: stage(5, f))
+                                   highlight_color, lambda f: stage(6, f))
     elif (res / "highlight").exists():
         shutil.rmtree(res / "highlight")             # turned off since the last run
 
-    stage(6)
+    stage(7)
     sound_end = cameras[0]["t1"] if ready_video else duration
     # What goes on the page track: the reading, and with --fill-with-book every empty place too.
     shown = plan["views"]
@@ -426,26 +482,25 @@ def run() -> None:
                           keep_empty=[e for e in edits if e["to"] == "talk"])
         plan["filled"] = sum(v["t1"] - v["t0"] for v in shown) - sum(v["t1"] - v["t0"] for v in plan["views"])
     tl = Timeline(args.audio.stem, fps)
-    tl.add_audio(timeline_audio, 0.0, sound_end, 0.0, sound_end)
+    if voices:
+        plan["voices"] = add_voice_tracks(tl, voices, samples, timeline_audio, args.audio, res, sound_end)
+    else:
+        tl.add_audio(timeline_audio, 0.0, sound_end, 0.0, sound_end)
     for c in cameras:
         tl.add_video(1, Path(c["path"]), c["t0"], c["t1"], src_in=c["in"], src_duration=c["duration"],
                      has_audio=c.get("has_audio", False))
     for v in shown:
         tl.add_video(2, Path(v["file"]), v["t0"], v["t1"], still=True)
-    # The ribbon goes between the page and its ink, so letters stay on top of it. The
-    # glass carries the bent letters itself and goes over the page, with no ink track.
-    style = args.highlight_style
-    cs = clip_scale(style)
-    hl_size = None if cs == 1.0 else (round(1920 * cs), round(1080 * cs))
+    # The ribbon goes between the page and its ink, so letters stay on top of it.
+    hl_size = (round(1920 * CLIP_SCALE), round(1080 * CLIP_SCALE))
     for v in plan["views"]:
         if v.get("highlight"):
             tl.add_video(3, Path(v["highlight"]), v["t0"], v["t1"], src_duration=v["highlight_s"],
                          size=hl_size, alpha=True)
-            if style == "ribbon":
-                tl.add_video(4, Path(v["ink"]), v["t0"], v["t1"], still=True)
+            tl.add_video(4, Path(v["ink"]), v["t0"], v["t1"], still=True)
     tl.write_fcp7_xml(res / "timeline.xml")
     plan["warnings"] = checks(plan, args, text, asr.get("repaired_gaps", 0))
-    plan["warnings"] += [{"text": note, "t": None} for note in hl_notes]
+    plan["warnings"] += [{"text": note, "t": None} for note in voice_notes + hl_notes]
     # What produced this result, so it can be explained or reproduced later.
     plan["run"] = {
         "tool_version": VERSION,
@@ -461,8 +516,12 @@ def run() -> None:
              f"{len(read)} passages, {len(plan['views'])} page views", ""]
     if plan.get("highlight"):
         hl = plan["highlight"]
-        lines[1:1] = [f"highlight ({hl['style']}, {hl['color']}): {hl['mb']} MB of clips on V3"
-                      + (", the ink on V4" if hl["style"] == "ribbon" else "")]
+        lines[1:1] = [f"highlight ({hl['color']}): {hl['mb']} MB of clips on V3, the ink on V4"]
+    if plan.get("voices"):
+        v = plan["voices"]
+        a = "A1-A2, A3-A4, A5-A6" if v["channels"] == 2 else "A1, A2, A3" + ("-A4" if v["whole_channels"] == 2 else "")
+        lines[1:1] = [f"sound on {a}: reader {v['reader_s'] / 60:.1f} min, commentator {v['sheikh_s'] / 60:.1f} min "
+                      f"({v['clips']} clips), and the whole recording switched off"]
     if args.fill_with_book:
         lines[1:1] = [f"the page also fills {plan['filled'] / 60:.1f} min where nothing else is on screen"]
     for s in plan["segments"]:
@@ -482,7 +541,7 @@ def run() -> None:
     print(lines[0], file=sys.stderr)
 
     if not args.no_preview:
-        stage(7)
+        stage(8)
         highlights = None
         if highlight_color:
             highlights = preview_highlights(plan["views"], words, result["pos"], book, args, highlight_color, books)
