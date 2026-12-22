@@ -194,20 +194,20 @@ video { width: 100%; aspect-ratio: 16 / 9; border-radius: 10px; background: #000
     <small>إن اخترت فيديو جاهزًا وتركت الكاميرات فارغة، يوضع الفيديو في الخط الزمني وتُضاف صفحات الكتاب فوقه.</small>
   </div>
   <div class="field">
-    <span class="label">الكاميرا الأساسية <small style="display:inline">(اختياري)</small></span>
+    <span class="label">الكاميرا الأولى <small style="display:inline">(اختياري)</small></span>
     <div class="row"><button data-cams="cam_main" data-kind="folder">مجلد المقاطع…</button>
       <button data-cams="cam_main" data-kind="videos">ملفات…</button>
       <button class="ghost hidden" data-clear="cam_main">مسح</button></div>
     <ul class="paths" id="cam_main_list"></ul>
-    <small>مقاطع هذا الدرس فقط. تُزامَن مع الصوت تلقائيًّا.</small>
+    <small>مقاطع هذا الدرس فقط. تُزامَن مع الصوت تلقائيًّا، وتوضع في المسار V1.</small>
   </div>
   <div class="field">
-    <span class="label">كاميرا الاحتياط <small style="display:inline">(اختياري)</small></span>
+    <span class="label">الكاميرا الثانية <small style="display:inline">(اختياري)</small></span>
     <div class="row"><button data-cams="cam_backup" data-kind="folder">مجلد المقاطع…</button>
       <button data-cams="cam_backup" data-kind="videos">ملفات…</button>
       <button class="ghost hidden" data-clear="cam_backup">مسح</button></div>
     <ul class="paths" id="cam_backup_list"></ul>
-    <small>تُستعمل في فجوات الكاميرا الأساسية فقط.</small>
+    <small>توضع كاملة في المسار V2 فوق الأولى، مُطفأة إلا حيث تغيب الأولى. شغّل منها في Resolve ما تريد.</small>
   </div>
   <div class="field">
     <label class="row" style="font-weight:400"><input type="checkbox" id="split_voices"> فصل صوت القارئ عن صوت الشيخ في مسارين</label>
@@ -292,7 +292,7 @@ video { width: 100%; aspect-ratio: 16 / 9; border-radius: 10px; background: #000
           <span class="what"><b>صورة الخلفية (اختيارية)</b><span id="background_shown">تصميمكم بقياس الفيديو، فيه العنوان والشعار</span></span>
           <span class="act">اختيار</span></button>
         <div class="row" style="margin-top:6px"><button class="ghost hidden" id="clearBackground">إزالة الخلفية</button></div>
-        <small>بدونها يكون ما حول الصفحة شفافًا (المربعات في المعاينة)، فيظهر تحتها في Resolve ما في المسار V1 من كاميرا أو غيرها.</small>
+        <small>بدونها يكون ما حول الصفحة شفافًا (المربعات في المعاينة)، فيظهر تحتها في Resolve ما في المسارين V1 و V2 من كاميرا أو غيرها.</small>
       </div>
       <div class="field">
         <label class="row"><input type="checkbox" id="no_paper"> إزالة ورق الصفحة</label>
@@ -308,7 +308,7 @@ video { width: 100%; aspect-ratio: 16 / 9; border-radius: 10px; background: #000
             <button class="ghost" id="saveColor" type="button">حفظ اللون</button>
           </div>
         </div>
-        <small>شريط ملوّن ينساب تحت الكلمات مع القارئ، وضوء خافت على السطر. يوضع في Resolve على المسار V3 تحت حبر الصفحة (V4)، فيمكن إطفاؤه من هناك. تغيير اللون وحده يعيد رسم التحديد فقط.</small>
+        <small>شريط ملوّن ينساب تحت الكلمات مع القارئ، وضوء خافت على السطر. يوضع في Resolve على المسار V4 تحت حبر الصفحة (V5)، فيمكن إطفاؤه من هناك. تغيير اللون وحده يعيد رسم التحديد فقط.</small>
       </div>
       <div class="field">
         <label for="overlay_size">حجم بطاقة الصفحة: <span id="overlaySizeLabel"></span></label>
@@ -367,7 +367,7 @@ video { width: 100%; aspect-ratio: 16 / 9; border-radius: 10px; background: #000
           <div>من القائمة <b dir="ltr">File &gt; Import &gt; Timeline</b> اختر هذا الملف:</div>
           <code id="resolvePath"></code>
           <div class="row"><button id="copyPath">نسخ المسار</button><button id="openOut">فتح المجلد</button></div>
-          <small style="margin-top:8px">الكاميرات في المسار V1، وصور الصفحات في V2، والصوت في A1 و A2 (مع الفصل: القارئ ثم الشيخ، والأصل مُطفأً تحتهما).</small>
+          <small style="margin-top:8px">الكاميرا الأولى في المسار V1، والثانية في V2، وصور الصفحات في V3، والصوت في A1 و A2 (مع الفصل: القارئ ثم الشيخ، والأصل مُطفأً تحتهما).</small>
         </div>
         <table class="cams hidden" id="cams"></table>
       </div>
@@ -684,7 +684,7 @@ function paintSummary() {
   const rows = [["التسجيل", baseName(form.audio)], ["النص", fromPdf() ? "يُقرأ من ملف الـPDF" : form.book_name + "، المجلد " + form.vol],
     ["ملف الـPDF", baseName(form.pdf) + (fromPdf() ? "" : "، فرق الترقيم " + (form.page_offset || 0))],
     ["الكاميرات", (form.cam_main.length || form.cam_backup.length)
-      ? form.cam_main.length + " أساسية، " + form.cam_backup.length + " احتياط" : "لا مقاطع"],
+      ? form.cam_main.length + " للأولى، " + form.cam_backup.length + " للثانية" : "لا مقاطع"],
     ["الأماكن الفارغة", form.fill_with_book ? "تملؤها صفحة الكتاب" : "تبقى فارغة"],
     ["الصوت", form.split_voices !== false ? "القارئ في مسار والشيخ في مسار" : "مسار واحد كما سُجّل"],
     ["ورق الصفحة", form.no_paper ? "مُزال: النص وحده" : "ظاهر"],
@@ -822,10 +822,10 @@ async function loadResult(out) {
   const cams = $("cams");
   cams.classList.toggle("hidden", !(plan.cameras && plan.cameras.length));
   if (plan.cameras && plan.cameras.length) {
-    cams.innerHTML = "<tr><th>مقطع الكاميرا</th><th>النوع</th><th>يبدأ عند</th><th>الحالة</th></tr>";
+    cams.innerHTML = "<tr><th>مقطع الكاميرا</th><th>الكاميرا</th><th>يبدأ عند</th><th>الحالة</th></tr>";
     for (const c of plan.cameras) {
       const tr = document.createElement("tr");
-      const cells = [c.name, c.camera === "main" ? "أساسية" : "احتياط", c.ok ? clock(Math.max(0, c.offset)) : "—",
+      const cells = [c.name, c.camera === "main" ? "الأولى" : "الثانية", c.ok ? clock(Math.max(0, c.offset)) : "—",
         !c.ok ? "لم يُزامَن: ضعه يدويًّا" : Math.abs(c.drift_ms) > 40 ? "انجراف " + Math.round(c.drift_ms) + " مللي ثانية" : "مُزامَن"];
       cells.forEach((text, k) => { const td = document.createElement("td"); td.textContent = text;
         if (k === 0) td.className = "name"; tr.append(td); });

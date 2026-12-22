@@ -21,7 +21,7 @@ from .book import build_book, guess_page_offset, load_turath_pages, read_pdf_tex
 VIEW_VERSION = 2     # raise when the way page pictures are drawn changes (2: transparent without a background)
 from .export import Timeline, camera_placeholder, render_preview
 from .highlight import CLIP_SCALE, DEFAULT_COLOR, make_clips, parse_color
-from .sync import camera_track, place_all, probe_video, save
+from .sync import camera_tracks, place_all, probe_video, save
 from .voice import VoiceModel, load_audio
 
 VIDEO_EXT = {".mp4", ".mov", ".mts", ".m2ts", ".mxf", ".avi", ".mkv"}
@@ -208,7 +208,7 @@ def explain(exc: Exception) -> str:
 
 def highlight_views(plan: dict, args, book, words: list[dict], pos, books: Path, views_dir: Path,
                     res: Path, fps: float, color: tuple[int, int, int], progress) -> list[str]:
-    """Highlight clips (V3) and ink pictures (V4) for every page view.
+    """Highlight clips (V4) and ink pictures (V5) for every page view.
 
     The words' places come from reading the shown pages with the Windows reader;
     without it only the line being read is highlighted. Returns notes for the report."""
@@ -308,13 +308,13 @@ def run() -> None:
     ap.add_argument("--overlay-pos", choices=["left", "center", "right"], default="center",
                     help="where the page card sits on the background")
     ap.add_argument("--highlight", action="store_true",
-                    help="highlight the word being read and its line (a clip on V3, the ink on V4)")
+                    help="highlight the word being read and its line (a clip on V4, the ink on V5)")
     ap.add_argument("--highlight-color", default=DEFAULT_COLOR,
                     help="colour of the highlight, e.g. #4096ff")
     ap.add_argument("--cam-main", type=Path, nargs="*", default=[],
-                    help="main camera clips of this lesson (files or a folder)")
+                    help="first camera's clips of this lesson, put on V1 (files or a folder)")
     ap.add_argument("--cam-backup", type=Path, nargs="*", default=[],
-                    help="backup camera clips, used only where the main camera is missing")
+                    help="second camera's clips, put on V2 and switched on only where the first is missing")
     ap.add_argument("--fill-with-book", action="store_true",
                     help="where no camera clip and no page would be on screen, keep the last page shown")
     ap.add_argument("--split-voices", action="store_true",
@@ -407,9 +407,9 @@ def run() -> None:
         names = {str(c) for c in main_clips}
         main = [p for p in placed if p.path in names]
         backup = [p for p in placed if p.path not in names]
-        cameras = camera_track(main, backup, duration)
         if main or backup:
             fps = (main or backup)[0].fps
+        cameras = camera_tracks(main, backup, duration, fps)
         for p in placed:
             note = "" if p.ok else "   NOT SYNCED: place by hand"
             if p.ok and abs(p.drift_ms) > 1000 / p.fps:
@@ -478,7 +478,7 @@ def run() -> None:
     # What goes on the page track: the reading, and with --fill-with-book every empty place too.
     shown = plan["views"]
     if args.fill_with_book:
-        shown = fill_gaps(plan["views"], cameras, sound_end,
+        shown = fill_gaps(plan["views"], [c for c in cameras if c.get("enabled", True)], sound_end,
                           keep_empty=[e for e in edits if e["to"] == "talk"])
         plan["filled"] = sum(v["t1"] - v["t0"] for v in shown) - sum(v["t1"] - v["t0"] for v in plan["views"])
     tl = Timeline(args.audio.stem, fps)
@@ -486,18 +486,20 @@ def run() -> None:
         plan["voices"] = add_voice_tracks(tl, voices, samples, timeline_audio, args.audio, res, sound_end)
     else:
         tl.add_audio(timeline_audio, 0.0, sound_end, 0.0, sound_end)
+    # Tracks keep their numbers in every lesson: cameras on 1 and 2 (either may be empty), pages on 3.
     for c in cameras:
-        tl.add_video(1, Path(c["path"]), c["t0"], c["t1"], src_in=c["in"], src_duration=c["duration"],
-                     has_audio=c.get("has_audio", False))
+        tl.add_video(c.get("track", 1), Path(c["path"]), c["t0"], c["t1"], src_in=c["in"],
+                     src_duration=c["duration"], has_audio=c.get("has_audio", False),
+                     enabled=c.get("enabled", True))
     for v in shown:
-        tl.add_video(2, Path(v["file"]), v["t0"], v["t1"], still=True)
+        tl.add_video(3, Path(v["file"]), v["t0"], v["t1"], still=True)
     # The ribbon goes between the page and its ink, so letters stay on top of it.
     hl_size = (round(1920 * CLIP_SCALE), round(1080 * CLIP_SCALE))
     for v in plan["views"]:
         if v.get("highlight"):
-            tl.add_video(3, Path(v["highlight"]), v["t0"], v["t1"], src_duration=v["highlight_s"],
+            tl.add_video(4, Path(v["highlight"]), v["t0"], v["t1"], src_duration=v["highlight_s"],
                          size=hl_size, alpha=True)
-            tl.add_video(4, Path(v["ink"]), v["t0"], v["t1"], still=True)
+            tl.add_video(5, Path(v["ink"]), v["t0"], v["t1"], still=True)
     tl.write_fcp7_xml(res / "timeline.xml")
     plan["warnings"] = checks(plan, args, text, asr.get("repaired_gaps", 0))
     plan["warnings"] += [{"text": note, "t": None} for note in voice_notes + hl_notes]
@@ -516,7 +518,7 @@ def run() -> None:
              f"{len(read)} passages, {len(plan['views'])} page views", ""]
     if plan.get("highlight"):
         hl = plan["highlight"]
-        lines[1:1] = [f"highlight ({hl['color']}): {hl['mb']} MB of clips on V3, the ink on V4"]
+        lines[1:1] = [f"highlight ({hl['color']}): {hl['mb']} MB of clips on V4, the ink on V5"]
     if plan.get("voices"):
         v = plan["voices"]
         a = "A1-A2, A3-A4, A5-A6" if v["channels"] == 2 else "A1, A2, A3" + ("-A4" if v["whole_channels"] == 2 else "")

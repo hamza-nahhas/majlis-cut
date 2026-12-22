@@ -34,13 +34,13 @@ class Timeline:
     def add_video(self, track: int, path: Path, t0: float, t1: float, src_in: float = 0.0,
                   still: bool = False, src_duration: float | None = None,
                   has_audio: bool = False, size: tuple[int, int] | None = None,
-                  alpha: bool = False) -> None:
+                  alpha: bool = False, enabled: bool = True) -> None:
         """size: the file's own picture size when it differs from the timeline's.
         alpha: the file carries transparency (stills always may)."""
         self.video.setdefault(track, []).append(
             {"path": Path(path), "t0": t0, "t1": t1, "in": src_in, "still": still,
              "src_duration": src_duration, "has_audio": has_audio, "channels": 2,
-             "size": size, "alpha": alpha})
+             "size": size, "alpha": alpha, "enabled": enabled})
 
     def add_audio(self, path: Path, t0: float, t1: float, src_in: float, src_duration: float,
                   channels: int = 2, track: int = 1, enabled: bool = True) -> None:
