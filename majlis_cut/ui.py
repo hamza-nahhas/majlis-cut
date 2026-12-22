@@ -99,13 +99,14 @@ class Job:
         self.p: float | None = None
         self.out = ""
         self.has_cameras = False
+        self.split_voices = True
         self.error = ""
         self.log: deque[str] = deque(maxlen=60)
 
     def status(self) -> dict:
         return {"state": self.state, "stage": self.stage, "p": self.p, "out": self.out,
                 "error": self.error,
-                "has_cameras": self.has_cameras, "stages": STAGES, "log": list(self.log)[-12:]}
+                "has_cameras": self.has_cameras, "split_voices": self.split_voices, "stages": STAGES, "log": list(self.log)[-12:]}
 
     def start(self, cfg: dict) -> None:
         cmd = [sys.executable, "-m", "majlis_cut", "--json-progress",
@@ -123,6 +124,8 @@ class Job:
             cmd += ["--background", cfg["background"]]
         if cfg.get("fill_with_book"):
             cmd += ["--fill-with-book"]
+        if cfg.get("split_voices", True):
+            cmd += ["--split-voices"]
         if cfg.get("no_paper"):
             cmd += ["--no-paper"]
         if cfg.get("highlight"):
@@ -137,6 +140,7 @@ class Job:
             env["ELEVENLABS_API_KEY"] = cfg["elevenlabs_key"]
         self.state, self.stage, self.p, self.out = "running", -1, None, cfg["out"]
         self.has_cameras = bool(cfg.get("cam_main") or cfg.get("cam_backup"))
+        self.split_voices = bool(cfg.get("split_voices", True))
         self.log.clear()
         self.error = ""
         self.proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE,

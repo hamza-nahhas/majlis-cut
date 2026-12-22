@@ -300,8 +300,10 @@ def reading_spans(words: list[dict], result: dict, duration: float,
                 nxt = dict(nxt, t0=new_start)
         if nxt:
             out.append(nxt)
-    out = [s for s in out if s["t1"] - s["t0"] > 0.5]
     out.sort(key=lambda s: s["t0"])
+    if hasattr(voice, "turns"):
+        out = follow_turns(out, voice.turns(shortest=1.0), result, words, min_camera_s)
+    out = [s for s in out if s["t1"] - s["t0"] > 0.5]
     # A camera shot of a second or two between two readings is only a flicker: stay on the book.
     joined: list[dict] = []
     for s in out:
@@ -313,6 +315,55 @@ def reading_spans(words: list[dict], result: dict, duration: float,
         else:
             joined.append(s)
     return joined
+
+
+def follow_turns(spans: list[dict], turns: list[tuple[float, float, bool]], result: dict, words: list[dict],
+                 min_camera_s: float = 3.0, own_reading_s: float = 12.0) -> list[dict]:
+    """Fit the reading spans to who is really speaking, when that is known to the word.
+
+    A span starts and ends where the reader does, and gives way to the camera where the
+    commentator breaks in for `min_camera_s` or more. A shorter remark (a word put right)
+    stays on the page. The commentator reading a long passage of the book himself is
+    reading all the same."""
+    src = result["src"]
+    starts = np.array([w["t0"] for w in words])
+    in_book = np.zeros(len(words), bool)
+    for r in result["runs"]:
+        in_book[[int(src[i]) for i, _ in r.anchors]] = True
+
+    def breaks_in(a: float, b: float) -> bool:
+        if b - a < own_reading_s:
+            return True
+        w0, w1 = np.searchsorted(starts, [a, b])
+        return w1 <= w0 or in_book[w0:w1].mean() < 0.5
+
+    def speaker(t: float):
+        return next((x for x in turns if x[0] <= t < x[1]), None)
+
+    out: list[dict] = []
+    for n, s in enumerate(spans):
+        a, b = s["t0"], s["t1"]
+        before = out[-1]["t1"] if out else 0.0
+        after = spans[n + 1]["t0"] if n + 1 < len(spans) else float("inf")
+        first, last = speaker(a), speaker(b)
+        if first and first[2]:                # a hair early, never cutting into the voice before
+            a = max(before, first[0] - 0.2) if first[0] < a else a
+        elif first and first[1] < b and breaks_in(a, first[1]):
+            a = first[1]
+        if last and last[2]:
+            b = max(b, min(after, last[1] + 0.2))
+        elif last and last[0] > a and breaks_in(last[0], b):
+            b = last[0]
+        for t0, t1, reader in turns:
+            t0, t1 = max(t0, a), min(t1, b)
+            if reader or t1 - t0 < min_camera_s or not breaks_in(t0, t1):
+                continue
+            if t0 > a:
+                out.append(dict(s, t0=a, t1=t0))
+            a = t1
+        if b > a:
+            out.append(dict(s, t0=a, t1=b))
+    return out
 
 
 def build_plan(words: list[dict], book: Book, result: dict, duration: float,

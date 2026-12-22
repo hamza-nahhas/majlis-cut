@@ -210,6 +210,10 @@ video { width: 100%; aspect-ratio: 16 / 9; border-radius: 10px; background: #000
     <small>تُستعمل في فجوات الكاميرا الأساسية فقط.</small>
   </div>
   <div class="field">
+    <label class="row" style="font-weight:400"><input type="checkbox" id="split_voices"> فصل صوت القارئ عن صوت الشيخ في مسارين</label>
+    <small>كلٌّ في مسار وحده في Resolve، فتضبط مستوى كل صوت وتنقيته مرة واحدة. حتى الكلمة التي يصحّحها الشيخ أثناء القراءة تذهب إلى مساره، والصفحة تبقى على الشاشة. يزيد التشغيل الأول بضع دقائق.</small>
+  </div>
+  <div class="field">
     <label class="row" style="font-weight:400"><input type="checkbox" id="fill_with_book"> ملء الأماكن الفارغة بصفحة الكتاب</label>
     <small>حيث لا كاميرا ولا قراءة، تبقى آخر صفحة ظاهرة حتى تعود القراءة، وقبل أول قراءة تظهر أول صفحة. المقاطع التي تقلبها إلى «كاميرا» في المراجعة تبقى فارغة.</small>
   </div>
@@ -369,7 +373,7 @@ video { width: 100%; aspect-ratio: 16 / 9; border-radius: 10px; background: #000
           <div>من القائمة <b dir="ltr">File &gt; Import &gt; Timeline</b> اختر هذا الملف:</div>
           <code id="resolvePath"></code>
           <div class="row"><button id="copyPath">نسخ المسار</button><button id="openOut">فتح المجلد</button></div>
-          <small style="margin-top:8px">الكاميرات في المسار V1، وصور الصفحات في V2، والصوت في A1 و A2.</small>
+          <small style="margin-top:8px">الكاميرات في المسار V1، وصور الصفحات في V2، والصوت في A1 و A2 (مع الفصل: القارئ ثم الشيخ، والأصل مُطفأً تحتهما).</small>
         </div>
         <table class="cams hidden" id="cams"></table>
       </div>
@@ -395,7 +399,7 @@ video { width: 100%; aspect-ratio: 16 / 9; border-radius: 10px; background: #000
 const $ = id => document.getElementById(id);
 const form = { audio: "", pdf: "", out: "", cam_main: [], cam_backup: [], text_source: "turath", book_id: null, book_name: "",
                vol: "", page_offset: 0, pages: "", window: 0.55, asr: "whisper",
-               overlay_size: 1, overlay_pos: "center", background: "", fill_with_book: false, no_paper: false,
+               overlay_size: 1, overlay_pos: "center", background: "", fill_with_book: false, split_voices: true, no_paper: false,
                highlight: false, highlight_color: "#4096ff", highlight_style: "ribbon",
                color_presets: ["#4096ff"] };
 let plan = null, pollTimer = null, saveTimer = null, pending = 0, currentOut = "", step = 0, hasResult = false;
@@ -476,6 +480,7 @@ function paint() {
   $("overlay_size").value = form.overlay_size;
   $("overlay_pos").value = form.overlay_pos;
   $("fill_with_book").checked = !!form.fill_with_book;
+  $("split_voices").checked = form.split_voices !== false;
   $("no_paper").checked = !!form.no_paper;
   $("highlight").checked = !!form.highlight;
   $("highlight_color").value = form.highlight_color || "#4096ff";
@@ -516,6 +521,7 @@ $("window").addEventListener("input", e => { form.window = parseFloat(e.target.v
 $("overlay_size").addEventListener("input", e => { form.overlay_size = parseFloat(e.target.value); paint(); save(); refreshShot(); });
 $("overlay_pos").addEventListener("change", e => { form.overlay_pos = e.target.value; save(); refreshShot(); });
 $("fill_with_book").addEventListener("change", e => { form.fill_with_book = e.target.checked; save(); });
+$("split_voices").addEventListener("change", e => { form.split_voices = e.target.checked; save(); });
 $("no_paper").addEventListener("change", e => { form.no_paper = e.target.checked; save(); refreshShot(); });
 $("highlight").addEventListener("change", e => { form.highlight = e.target.checked; paint(); save(); refreshShot(); });
 $("highlight_color").addEventListener("input", e => { form.highlight_color = e.target.value; paintPresets(); save(); refreshShot(); });
@@ -694,6 +700,7 @@ function paintSummary() {
     ["الكاميرات", (form.cam_main.length || form.cam_backup.length)
       ? form.cam_main.length + " أساسية، " + form.cam_backup.length + " احتياط" : "لا مقاطع"],
     ["الأماكن الفارغة", form.fill_with_book ? "تملؤها صفحة الكتاب" : "تبقى فارغة"],
+    ["الصوت", form.split_voices !== false ? "القارئ في مسار والشيخ في مسار" : "مسار واحد كما سُجّل"],
     ["ورق الصفحة", form.no_paper ? "مُزال: النص وحده" : "ظاهر"],
     ["تحديد القراءة", form.highlight ? ({ ribbon: "شريط", glass: "زجاج", "glass-tail": "زجاج بذيل" }[form.highlight_style || "ribbon"])
       + "، باللون " + form.highlight_color : "بلا تحديد"],
@@ -728,11 +735,11 @@ function showJob(job) {
   }
   $("stages").replaceChildren(...job.stages.map((name, n) => {
     const li = document.createElement("li");
-    const skipped = n === 3 && !job.has_cameras;
+    const skipped = (n === 2 && !job.split_voices) || (n === 4 && !job.has_cameras);
     const done = job.state === "done" || n < job.stage;
     li.className = done ? "done" : (n === job.stage && running ? "now" : "");
     const mark = document.createElement("span"); mark.className = "mark";
-    const label = document.createElement("span"); label.textContent = name + (skipped ? " (لا مقاطع)" : "");
+    const label = document.createElement("span"); label.textContent = name + (skipped ? (n === 2 ? " (غير مطلوب)" : " (لا مقاطع)") : "");
     const pct = document.createElement("span");
     if (n === job.stage && running && job.p != null) pct.textContent = Math.round(job.p * 100) + "%" + (n === 0 ? eta : "");
     li.append(mark, label, pct);

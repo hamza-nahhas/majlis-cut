@@ -8,6 +8,9 @@ pymupdf>=1.24,<1.27      # 1.25.5
 pillow>=10.0,<12         # 11.3.0
 requests>=2.31,<3        # 2.32.3
 faster-whisper>=1.1,<2   # 1.2.1
+# telling the voices apart (both also come with faster-whisper)
+onnxruntime>=1.23,<2     # 1.32.0 (older ones cannot run the 8-bit voice model)
+huggingface_hub>=0.23,<3 # 2.4.0
 # reading the text off scanned pages with the reader built into Windows
 winrt-runtime>=4,<5                         # 4.2.0
 # these carry a version epoch ("4!"): 4!10 is the series that goes with winrt-runtime 4
